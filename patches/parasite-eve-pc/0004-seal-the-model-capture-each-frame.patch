@@ -1,0 +1,20 @@
+diff --git a/src/main/boot/frame_loop.c b/src/main/boot/frame_loop.c
+index 124680447..f07d473ce 100644
+--- a/src/main/boot/frame_loop.c
++++ b/src/main/boot/frame_loop.c
+@@ -169,6 +169,15 @@ int Boot_RunFrame(void)
+             }
+ 
+             if (!(g_GameStateFlags & 1)) {
++#ifdef PSYZ_EXTERNAL_TARGET
++            {
++                /* The last frame is complete: its culled faces were
++                 * captured as it was built, its drawn ones as it was drawn.
++                 * Seal it before this frame's faces start arriving. */
++                extern void Psyz_ModelCaptureSeal(void);
++                Psyz_ModelCaptureSeal();
++            }
++#endif
+             if (!(state->flags & 0x200)) {
+                 ClearOTagR((RenderNativeTag *)state->shared_buffers.ordering_tables[g_ActiveDrawSlot],
+                            0x1000);

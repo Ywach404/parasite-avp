@@ -1,0 +1,75 @@
+--- a/psyz/src/platform/sdl3_draw.h
++++ b/psyz/src/platform/sdl3_draw.h
+@@ -49,6 +49,7 @@
+ #define TPAGE_NOTEXTURE 0x8000 // flag untextured poly
+ #define TPAGE_DITHER 0x4000    // flag a dithered primitive
+ #define TPAGE_MODEL 0x1000     // projection provenance: model geometry only
++#define TPAGE_EFFECT 0x0800    // projection provenance: effect geometry (until SET_TC)
+ #define TPAGE_POLYGON 0x2000   // PS1 integer polygon sampling
+ 
+ /* Retain the PS1's signed 12-fractional-bit attribute gradients while the
+@@ -160,6 +161,10 @@
+ static int model_capture_fill;
+ static void (*model_capture_hook)(void);
+ static int model_capture_only; /* set while a culled face is captured */
++/* Set for the primitive about to be enqueued when all its corners came
++ * from the game's effect projection with a real depth: it is drawn as
++ * usual and also captured, marked 0x20000 in its texture page word. */
++static int model_capture_effect;
+ 
+ /* The host's callback, run as a frame's capture is sealed. The game's
+  * state then is the state that frame was projected with; by the time it
+@@ -188,7 +193,8 @@
+             o[2] = v->pgxp_pos[2];
+             o[3] = (float)v->u;
+             o[4] = (float)v->v;
+-            o[5] = (float)((unsigned)v->t | (v->a == 0x80 ? 0x10000u : 0u));
++            o[5] = (float)((unsigned)v->t | (v->a == 0x80 ? 0x10000u : 0u) |
++                           (model_capture_effect ? 0x20000u : 0u));
+             o[6] = (float)v->c;
+             o[7] = (float)((unsigned)v->r | ((unsigned)v->g << 8) | ((unsigned)v->b << 16));
+             o[8] = ofx;
+@@ -255,6 +261,10 @@
+         CaptureModelTriangles(index_cur, indices);
+         return; /* captured for the host, not drawn */
+     }
++    if (model_capture_effect) {
++        CaptureModelTriangles(index_cur, indices);
++        model_capture_effect = 0;
++    }
+ #endif
+ 
+ #ifdef PSYZ_CAPTURE_INTERPOLATION
+@@ -287,6 +297,8 @@
+             v->pgxp_pos[2] = -1.0f;
+         } else if (pgxp_kind == 1) {
+             v->t = TPAGE_MODEL;
++        } else if (pgxp_kind == 2) {
++            v->t = TPAGE_EFFECT;
+         }
+     }
+     packet++;
+--- a/psyz/src/platform/sdl3_gpu.c
++++ b/psyz/src/platform/sdl3_gpu.c
+@@ -3992,6 +3992,21 @@
+                     }
+                 }
+             }
++#ifdef PSYZ_EXTERNAL_TARGET
++            {
++                /* An effect for the host: every corner projected by the
++                 * effect path with its own depth (1 is the fallback the
++                 * checks above write when depths disagree). */
++                bool is_effect_poly = nVertices >= 3;
++                for (int i = 0; i < nVertices; ++i) {
++                    if (!(vertex_cur[i].t & TPAGE_EFFECT) || !(vertex_cur[i].pgxp_pos[2] > 1.0f)) {
++                        is_effect_poly = false;
++                        break;
++                    }
++                }
++                model_capture_effect = is_effect_poly;
++            }
++#endif
+             #ifdef PE_PS5_GPU_NATIVE
+             /* Match the original shadow FT4 signature only. This is a trace,
+              * not ownership inference for filtering or replacement. */

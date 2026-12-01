@@ -1,0 +1,66 @@
+--- a/src/main/render/wireframe.c
++++ b/src/main/render/wireframe.c
+@@ -170,6 +170,44 @@
+     transform.translation[1] = position_input->y;
+     transform.translation[2] = position_input->z;
+     RotMatrixY(yaw & 0xFFFF, (GteMatrix *)&transform);
++#ifdef PSYZ_EXTERNAL_TARGET
++    /* The model's edges in the room, for a host that shows the room in 3D:
++     * every face's, the ones this camera culls included, as the placement
++     * stands before the view is composed into it. */
++    {
++        extern void Psyz_CaptureHostRecord(unsigned kind, const float a[3], const float b[3], unsigned rgb);
++        const RenderAnimVertex *room_vertices = (const RenderAnimVertex *)(frame + 1);
++        const RenderAnimFace *room_face =
++            (const RenderAnimFace *)&room_vertices[frame->vertex_count] + (frame->count4_a + frame->count4_b);
++        int n;
++
++        for (n = 0; n < frame->face_count; n++, room_face++) {
++            const int corner[3] = {room_face->vertex0, room_face->vertex1, room_face->vertex2};
++            float point[3][3];
++            int k;
++            int axis;
++
++            if (corner[0] >= frame->vertex_count || corner[1] >= frame->vertex_count ||
++                corner[2] >= frame->vertex_count) continue;
++            for (k = 0; k < 3; k++) {
++                const RenderAnimVertex *v = &room_vertices[corner[k]];
++
++                for (axis = 0; axis < 3; axis++) {
++                    point[k][axis] = (float)transform.translation[axis] +
++                                     (float)(transform.rotation[axis][0] * v->x + transform.rotation[axis][1] * v->y +
++                                             transform.rotation[axis][2] * v->z) / 4096.0f;
++                }
++            }
++            for (k = 0; k < 3; k++) {
++                const int next = (k + 1) % 3;
++                const int on_floor = room_vertices[corner[k]].y == 0 && room_vertices[corner[next]].y == 0;
++
++                /* Cyan on the floor, green above, as the game draws them. */
++                Psyz_CaptureHostRecord(0x100000, point[k], point[next], on_floor ? 0xFFFF00u : 0x00FF00u);
++            }
++        }
++    }
++#endif
+     matrix_slot = &g_ViewMatrixSlot.value;
+     matrix_value = *matrix_slot;
+     gte_ldrotmatrix(matrix_value);
+--- a/src/main/battle/status_hud.c
++++ b/src/main/battle/status_hud.c
+@@ -417,6 +417,16 @@
+ 
+     STATUS_POINTER_SPRITE->x = object->projected_target_x - 12;
+     STATUS_POINTER_SPRITE->y = object->projected_target_y - 12;
++#ifdef PSYZ_EXTERNAL_TARGET
++    /* The point of the screen the marker and its box hang from, for a host
++     * that shows them at the target in 3D. */
++    {
++        extern void Psyz_CaptureHostRecord(unsigned kind, const float a[3], const float b[3], unsigned rgb);
++        const float anchor[3] = {(float)object->projected_target_x, (float)object->projected_target_y, 0.0f};
++
++        Psyz_CaptureHostRecord(0x80000, anchor, anchor, 0);
++    }
++#endif
+     if (outOfRange == 0) {
+         STATUS_POINTER_SPRITE->color.bytes.r = 0x96;
+         STATUS_POINTER_SPRITE->color.bytes.g = 0x14;

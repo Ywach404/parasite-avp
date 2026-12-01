@@ -1,0 +1,98 @@
+diff --git a/src/main/render/object.c b/src/main/render/object.c
+index 180b0bbce..6d7e975bc 100644
+--- a/src/main/render/object.c
++++ b/src/main/render/object.c
+@@ -1,4 +1,5 @@
+ #if PE_NATIVE_STATE_CPU_COMPONENTS
++#include <stddef.h>
+ #include "pe_state_render.h"
+ #endif
+ #include "common.h"
+@@ -1465,6 +1466,39 @@ typedef union RenderPacketAddress {
+  * average depth; culled faces get a null link. Quads and triangles of both
+  * packet classes are walked in turn through one shared descriptor cursor.
+  * The room overlays carry a copy that keeps the negative winding instead. */
++#ifdef PSYZ_EXTERNAL_TARGET
++/* A host that rebuilds models in 3D takes every face here, as each model
++ * is projected: the GTE then still holds the screen offset that model was
++ * projected with (props and actors are not all projected with the same
++ * one), and the frame is the one being built. The faces the game culls go
++ * too, since a model seen from the side needs its far side; a culled face
++ * gets its screen corners and depth and is never linked, so the game's own
++ * picture is unchanged. */
++extern void Psyz_CaptureModelPrim(const u32 *words, int count);
++#define RENDER_CAPTURE_DRAWN(Type, pkt)                                       \
++    Psyz_CaptureModelPrim((const u32 *)&(pkt)->values0,                       \
++                          (int)((sizeof(Type) - offsetof(Type, values0)) / 4))
++#define RENDER_CAPTURE_HIDDEN(Type, n)                                        \
++    do {                                                                      \
++        Type *hidden = (Type *)packet.bytes;                                  \
++        u32 corner[4] = {xy0, xy1, xy2, (n) == 4 ? xy[d] : 0};                \
++        const int index[4] = {a, b, c, (n) == 4 ? d : a};                     \
++        u32 *sxy[4] = {&hidden->sxy0, &hidden->sxy1, &hidden->sxy2, NULL};    \
++        RENDER_SXY3(Type, hidden, sxy, n);                                    \
++        for (int k = 0; k < (n); ++k) {                                       \
++            *sxy[k] = corner[k];                                              \
++            Psyz_GteCopyPgxpSxy(&xy[index[k]], sxy[k], corner[k]);            \
++        }                                                                     \
++        RENDER_CAPTURE_DRAWN(Type, hidden);                                   \
++    } while (0)
++#define RENDER_SXY3(Type, p, sxy, n) RENDER_SXY3_##n(p, sxy)
++#define RENDER_SXY3_4(p, sxy) ((sxy)[3] = &(p)->sxy3)
++#define RENDER_SXY3_3(p, sxy) ((void)0)
++#else
++#define RENDER_CAPTURE_HIDDEN(Type, n) ((void)0)
++#define RENDER_CAPTURE_DRAWN(Type, pkt) ((void)0)
++#endif
++
+ void Render_DrawTexturedQuads(RenderObjectEntity *entity) {
+     int i;
+     s32 clip_area;
+@@ -1513,9 +1547,11 @@ void Render_DrawTexturedQuads(RenderObjectEntity *entity) {
+                 Psyz_GteCopyPgxpSxy(&xy[b], &pkt->sxy1, xy1);
+                 Psyz_GteCopyPgxpSxy(&xy[c], &pkt->sxy2, xy2);
+                 Psyz_GteCopyPgxpSxy(&xy[d], &pkt->sxy3, xy3);
++                RENDER_CAPTURE_DRAWN(RenderPacket34, pkt);
+             }
+         } else {
+             RENDER_TAG(packet.bytes)->address = 0;
++            RENDER_CAPTURE_HIDDEN(RenderPacket34, 4);
+         }
+         packets += 2 * sizeof(RenderPacket34);
+         i++;
+@@ -1550,9 +1586,11 @@ void Render_DrawTexturedQuads(RenderObjectEntity *entity) {
+                 Psyz_GteCopyPgxpSxy(&xy[a], &pkt->sxy0, xy0);
+                 Psyz_GteCopyPgxpSxy(&xy[b], &pkt->sxy1, xy1);
+                 Psyz_GteCopyPgxpSxy(&xy[c], &pkt->sxy2, xy2);
++                RENDER_CAPTURE_DRAWN(RenderPacket28, pkt);
+             }
+         } else {
+             RENDER_TAG(packet.bytes)->address = 0;
++            RENDER_CAPTURE_HIDDEN(RenderPacket28, 3);
+         }
+         packets += 2 * sizeof(RenderPacket28);
+         i++;
+@@ -1593,9 +1631,11 @@ void Render_DrawTexturedQuads(RenderObjectEntity *entity) {
+                 Psyz_GteCopyPgxpSxy(&xy[b], &pkt->sxy1, xy1);
+                 Psyz_GteCopyPgxpSxy(&xy[c], &pkt->sxy2, xy2);
+                 Psyz_GteCopyPgxpSxy(&xy[d], &pkt->sxy3, xy3);
++                RENDER_CAPTURE_DRAWN(RenderPacket24, pkt);
+             }
+         } else {
+             RENDER_TAG(packet.bytes)->address = 0;
++            RENDER_CAPTURE_HIDDEN(RenderPacket24, 4);
+         }
+         packets += 2 * sizeof(RenderPacket24);
+         i++;
+@@ -1630,9 +1670,11 @@ void Render_DrawTexturedQuads(RenderObjectEntity *entity) {
+                 Psyz_GteCopyPgxpSxy(&xy[a], &pkt->sxy0, xy0);
+                 Psyz_GteCopyPgxpSxy(&xy[b], &pkt->sxy1, xy1);
+                 Psyz_GteCopyPgxpSxy(&xy[c], &pkt->sxy2, xy2);
++                RENDER_CAPTURE_DRAWN(RenderPacket1C, pkt);
+             }
+         } else {
+             RENDER_TAG(packet.bytes)->address = 0;
++            RENDER_CAPTURE_HIDDEN(RenderPacket1C, 3);
+         }
+         packets += 2 * sizeof(RenderPacket1C);
+         i++;

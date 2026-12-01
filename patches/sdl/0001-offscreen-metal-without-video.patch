@@ -1,0 +1,71 @@
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+index 70a8656cc..680bf2fa2 100644
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -603,6 +603,16 @@ static const SDL_GPUBootstrap * SDL_GPUSelectBackend(SDL_PropertiesID props)
+     SDL_VideoDevice *_this = SDL_GetVideoDevice();
+ 
+     if (_this == NULL) {
++#ifdef SDL_PLATFORM_APPLE
++        /* Offscreen rendering needs no video device: let Metal through
++         * (its PrepareDriver accepts NULL); swapchains still need video. */
++        for (i = 0; backends[i]; i += 1) {
++            if (SDL_strcasecmp(backends[i]->name, "metal") == 0 &&
++                backends[i]->PrepareDriver(NULL, props)) {
++                return backends[i];
++            }
++        }
++#endif
+         SDL_SetError("Video subsystem not initialized");
+         return NULL;
+     }
+diff --git a/src/gpu/metal/SDL_gpu_metal.m b/src/gpu/metal/SDL_gpu_metal.m
+index 3a02f8fd3..8a8e9632f 100644
+--- a/src/gpu/metal/SDL_gpu_metal.m
++++ b/src/gpu/metal/SDL_gpu_metal.m
+@@ -4347,11 +4347,25 @@ static bool METAL_PrepareDriver(SDL_VideoDevice *this, SDL_PropertiesID props)
+     }
+ 
+     if (@available(macOS 10.14, iOS 13.0, tvOS 13.0, *)) {
+-        return (this->Metal_CreateView != NULL);
++        /* NULL: no video subsystem, offscreen use only (no swapchain). */
++        return (this == NULL || this->Metal_CreateView != NULL);
+     }
+     return false;
+ }
+ 
++/* The id<MTLTexture> currently behind an SDL_GPU texture, for an app that
++ * composites SDL_GPU's output itself (a visionOS RealityKit surface). Valid
++ * until the texture is cycled or released; create the texture without
++ * cycling it. Not public SDL API. */
++void *SDL_GetGPUTextureMetalHandle(SDL_GPUTexture *texture)
++{
++    MetalTextureContainer *container = (MetalTextureContainer *)texture;
++    if (container == NULL || container->activeTexture == NULL) {
++        return NULL;
++    }
++    return (__bridge void *)container->activeTexture->handle;
++}
++
+ static void METAL_INTERNAL_InitBlitResources(
+     MetalRenderer *renderer)
+ {
+diff --git a/src/video/uikit/SDL_uikitvideo.m b/src/video/uikit/SDL_uikitvideo.m
+index 97aeb9443..7c2b4fed3 100644
+--- a/src/video/uikit/SDL_uikitvideo.m
++++ b/src/video/uikit/SDL_uikitvideo.m
+@@ -293,6 +293,14 @@ CGRect UIKit_ComputeViewFrame(SDL_Window *window, UIScreen *screen)
+ 
+ void UIKit_SetGameControllerInteraction(bool enabled)
+ {
++    /* The gamepad subsystem may start on an app's game thread; UIKit's
++     * scenes and windows belong to the main thread. */
++    if (![NSThread isMainThread]) {
++        dispatch_async(dispatch_get_main_queue(), ^{
++            UIKit_SetGameControllerInteraction(enabled);
++        });
++        return;
++    }
+     if (@available(iOS 13.0, tvOS 13.0, *)) {
+         NSSet<UIScene *> *connectedScenes = [UIApplication sharedApplication].connectedScenes;
+         for (UIScene *scene in connectedScenes) {

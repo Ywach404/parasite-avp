@@ -1,0 +1,302 @@
+diff --git a/psyz/src/platform/sdl3_common.h b/psyz/src/platform/sdl3_common.h
+index c6dca37..aba6ee2 100644
+--- a/psyz/src/platform/sdl3_common.h
++++ b/psyz/src/platform/sdl3_common.h
+@@ -70,6 +70,21 @@ STATIC_ASSERT(sizeof(PSYZ_TITLE) <= sizeof(window_title),
+ 
+ // shared window/platform state
+ static SDL_Window* sdl3_window = NULL;
++#ifdef PSYZ_EXTERNAL_TARGET
++/* External target mode (a host that composites the frame itself, such as a
++ * visionOS RealityKit surface): no window, no swapchain; each frame renders
++ * into external_target and is handed to the host. See
++ * Psyz_SetExternalTarget in sdl3_gpu.c. */
++typedef void (*Psyz_ExternalFrameFn)(
++    void* metal_texture, unsigned width, unsigned height, void* user);
++static SDL_GPUTexture* external_target;
++static unsigned external_w, external_h;
++static Psyz_ExternalFrameFn external_frame_cb;
++static void* external_frame_user;
++#define PSYZ_PLATFORM_UP (sdl3_window != NULL || external_target != NULL)
++#else
++#define PSYZ_PLATFORM_UP (sdl3_window != NULL)
++#endif
+ static bool is_window_visible = false;
+ static bool is_platform_initialized = false;
+ static bool is_platform_init_successful = false;
+@@ -427,7 +442,7 @@ static void Sdl3Common_ApplyPendingTimingReset(void) {
+     last_frame_time = SDL_GetPerformanceCounter();
+     finish_time = last_frame_time;
+     last_vsync_us = (Uint32)(SDL_GetTicksNS() / 1000);
+-    if (sdl3_window && is_platform_init_successful) {
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful) {
+         ConfigureVSync(target_frame_rate);
+     }
+ }
+@@ -643,7 +658,7 @@ int Psyz_VideoSetVsyncMode(PsyzVsyncMode mode) {
+     } else {
+         vblank_clock_offset = previous_count - WallVblankCount();
+     }
+-    if (sdl3_window && is_platform_init_successful) {
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful) {
+         ConfigureVSync(target_frame_rate);
+     }
+     return 0;
+diff --git a/psyz/src/platform/sdl3_gpu.c b/psyz/src/platform/sdl3_gpu.c
+index 519118b..94fbfdf 100644
+--- a/psyz/src/platform/sdl3_gpu.c
++++ b/psyz/src/platform/sdl3_gpu.c
+@@ -672,7 +672,7 @@ PsyzOverlayInitCB_SDL3GPU Psyz_OverlayInit_SDL3GPU(
+     PsyzOverlayInitCB_SDL3GPU cb) {
+     const PsyzOverlayInitCB_SDL3GPU prev = overlay_init_cb;
+     overlay_init_cb = cb;
+-    if (is_platform_init_successful && cb && sdl3_window && device) {
++    if (is_platform_init_successful && cb && PSYZ_PLATFORM_UP && device) {
+         cb(sdl3_window, device);
+     }
+     return prev;
+@@ -1482,6 +1482,32 @@ const char *Psyz_PS5PlatformInitError(void) {
+ }
+ #endif
+ 
++#ifdef PSYZ_EXTERNAL_TARGET
++/* From patches/sdl: the id<MTLTexture> behind an SDL_GPU texture. */
++extern void* SDL_GetGPUTextureMetalHandle(SDL_GPUTexture* texture);
++
++/* Call before the game starts: render width x height frames into a texture
++ * and pass each to fn (on the game thread, after the GPU finished it). */
++void Psyz_SetExternalTarget(
++    unsigned width, unsigned height, Psyz_ExternalFrameFn fn, void* user) {
++    external_w = width;
++    external_h = height;
++    external_frame_cb = fn;
++    external_frame_user = user;
++}
++
++/* For host code that sized itself from the window: the target instead. */
++bool Psyz_GetExternalTarget(int* width, int* height,
++                            SDL_GPUTextureFormat* format) {
++    if (!external_target)
++        return false;
++    if (width) *width = (int)external_w;
++    if (height) *height = (int)external_h;
++    if (format) *format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
++    return true;
++}
++#endif
++
+ static SDL_GPUDevice *CreatePsyzGpuDevice(void) {
+ #ifdef PE_PS5
+     SDL_PropertiesID props = SDL_CreateProperties();
+@@ -1571,6 +1597,57 @@ bool InitPlatform() {
+         return true;
+     }
+ 
++#ifdef PSYZ_EXTERNAL_TARGET
++    if (external_w && external_h) {
++        /* No video subsystem: the host owns the UI on its main thread, and
++         * this one (the game thread) pumps events and renders offscreen. */
++        if (!SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMEPAD | SDL_INIT_AUDIO)) {
++            ERRORF("SDL_Init: %s", SDL_GetError());
++            return false;
++        }
++        device = CreatePsyzGpuDevice();
++        if (!device) {
++            ERRORF("SDL_CreateGPUDevice: %s", SDL_GetError());
++            return false;
++        }
++        INFOF("SDL_GPU with driver %s, external target %ux%u",
++              SDL_GetGPUDeviceDriver(device), external_w, external_h);
++        command_descriptor_limit = 0;
++        const SDL_GPUTextureCreateInfo target_info = {
++            .type = SDL_GPU_TEXTURETYPE_2D,
++            .format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
++            .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET |
++                     SDL_GPU_TEXTUREUSAGE_SAMPLER,
++            .width = external_w,
++            .height = external_h,
++            .layer_count_or_depth = 1,
++            .num_levels = 1,
++            .sample_count = SDL_GPU_SAMPLECOUNT_1,
++        };
++        external_target = SDL_CreateGPUTexture(device, &target_info);
++        if (!external_target) {
++            ERRORF("external target: %s", SDL_GetError());
++            return false;
++        }
++        swapchain_ok = false;
++        swapchain_window_w = (int)external_w;
++        swapchain_window_h = (int)external_h;
++        wnd_size_in_pixels.w = (int)external_w;
++        wnd_size_in_pixels.h = (int)external_h;
++        is_window_visible = true;  /* nothing to show */
++        if (!CreateGpuResources()) {
++            return false;
++        }
++        cur_tpage = 0;
++        Sdl3Common_TimingInit();
++        is_platform_init_successful = true;
++        if (overlay_init_cb) {
++            overlay_init_cb(NULL, device);
++        }
++        return true;
++    }
++#endif
++
+     if (!SDL_Init(SDL_INIT_VIDEO)) {
+         ERRORF("SDL_Init: %s", SDL_GetError());
+         return false;
+@@ -1855,7 +1932,7 @@ static void ApplyPendingInternalRes(void) {
+         set_model_filtering == model_filtering && set_sprite_filtering == sprite_filtering && want_scaled == have_scaled) {
+         return;
+     }
+-    if (!sdl3_window || !is_platform_init_successful) {
++    if (!PSYZ_PLATFORM_UP || !is_platform_init_successful) {
+         return;
+     }
+     Draw_FlushBuffer(); // render pending prims with the old multiplier
+@@ -2551,7 +2628,7 @@ static void PlatformBackend_Present(void) {
+         finish_time = SDL_GetPerformanceCounter();
+         return;
+     }
+-    if (!sdl3_window && !InitPlatform()) {
++    if (!PSYZ_PLATFORM_UP && !InitPlatform()) {
+         finish_time = SDL_GetPerformanceCounter();
+         return;
+     }
+@@ -2563,6 +2640,12 @@ static void PlatformBackend_Present(void) {
+     Draw_FlushBuffer();
+     ApplyPendingInternalRes();
+     bool can_present = swapchain_ok && !present_skip;
++#ifdef PSYZ_EXTERNAL_TARGET
++    bool external_drawn = false;
++    if (external_target) {
++        can_present = !present_skip;
++    }
++#endif
+     if (!ws_capture_active && !hidden_gpu_renderer &&
+         !SDL_strcmp(SDL_GetGPUDeviceDriver(device), "direct3d12") &&
+         !RefreshWindowSwapchain()) {
+@@ -2616,6 +2699,13 @@ static void PlatformBackend_Present(void) {
+             swapchain = ws_capture;
+             sc_w = ws_capture_width;
+             sc_h = ws_capture_height;
++#ifdef PSYZ_EXTERNAL_TARGET
++        } else if (external_target) {
++            swapchain = external_target;
++            sc_w = external_w;
++            sc_h = external_h;
++            external_drawn = true;
++#endif
+         } else if (!SDL_WaitAndAcquireGPUSwapchainTexture(
+                        cmd, sdl3_window, &swapchain, &sc_w, &sc_h)) {
+ #ifdef PE_PS5_GPU_NATIVE
+@@ -2873,6 +2963,18 @@ static void PlatformBackend_Present(void) {
+         pgxp_valid_polygons=pgxp_fallback_polygons=pgxp_nonfinite_polygons=0;
+     }
+     SubmitFrame();
++#ifdef PSYZ_EXTERNAL_TARGET
++    /* Hand the finished frame over once the GPU is done with it; the host
++     * copies it before returning, so the next frame can reuse the target. */
++    if (external_drawn && external_frame_cb && !gpu_failed) {
++        SDL_GPUFence* done = frame_fences[
++            (frame_fence_idx + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT];
++        if (done && SDL_WaitForGPUFences(device, true, &done, 1)) {
++            external_frame_cb(SDL_GetGPUTextureMetalHandle(external_target),
++                              external_w, external_h, external_frame_user);
++        }
++    }
++#endif
+ }
+ 
+ static void QuitPlatform(void) {
+@@ -3277,7 +3379,7 @@ static void UpdateScissor() {
+         return;
+     }
+ 
+-    if (!sdl3_window || !InitPlatform()) {
++    if (!PSYZ_PLATFORM_UP || !InitPlatform()) {
+         return;
+     }
+     Draw_FlushBuffer();
+@@ -3306,7 +3408,7 @@ int Psyz_VideoSetInternalResolution(unsigned multiplier) {
+         return -1;
+     }
+     set_internal_res = multiplier;
+-    if (sdl3_window && is_platform_init_successful) {
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful) {
+         ApplyPendingInternalRes();
+     }
+     return 0;
+@@ -3322,7 +3424,7 @@ int Psyz_VideoSetGeometryCorrection(int enabled) {
+     if (enabled && !Psyz_CpuGeometryAvailable()) return -1;
+ #endif
+     set_geometry_correction = enabled != 0;
+-    if (sdl3_window && is_platform_init_successful) {
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful) {
+         ApplyPendingInternalRes();
+     } else {
+         geometry_correction = set_geometry_correction;
+@@ -3340,7 +3442,7 @@ int Psyz_VideoSetAntialiasing(int enabled) {
+     if (enabled) return -1;
+ #endif
+     set_antialiasing = enabled != 0;
+-    if (sdl3_window && is_platform_init_successful)
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful)
+         ApplyPendingInternalRes();
+     return 0;
+ }
+@@ -3351,7 +3453,7 @@ int Psyz_VideoSetModelFiltering(int enabled) {
+     if (enabled) return -1;
+ #endif
+     set_model_filtering = enabled != 0;
+-    if (sdl3_window && is_platform_init_successful)
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful)
+         ApplyPendingInternalRes();
+     else {
+         model_filtering = set_model_filtering;
+@@ -3364,7 +3466,7 @@ int Psyz_VideoSetModelFiltering(int enabled) {
+ int Psyz_VideoGetModelFiltering(void) { return set_model_filtering; }
+ int Psyz_VideoSetSpriteFiltering(int enabled){
+     if(gpu_failed)return -1;set_sprite_filtering=enabled!=0;
+-    if(sdl3_window&&is_platform_init_successful)ApplyPendingInternalRes();else sprite_filtering=set_sprite_filtering;
++    if(PSYZ_PLATFORM_UP&&is_platform_init_successful)ApplyPendingInternalRes();else sprite_filtering=set_sprite_filtering;
+     return set_sprite_filtering==(enabled!=0)?0:-1;
+ }
+ int Psyz_VideoGetSpriteFiltering(void){return set_sprite_filtering;}
+@@ -3385,7 +3487,7 @@ int Psyz_VideoSetEffectGeometryCorrection(int enabled) {
+ #endif
+     set_effect_geometry_correction = enabled != 0;
+     Psyz_PgxpSetEffectEnabled(set_effect_geometry_correction);
+-    if (sdl3_window && is_platform_init_successful) {
++    if (PSYZ_PLATFORM_UP && is_platform_init_successful) {
+         ApplyPendingInternalRes();
+     } else {
+         effect_geometry_correction = set_effect_geometry_correction;
+@@ -3533,7 +3635,7 @@ static void SetWidescreenPicture(int buffer_y, int left, int right, bool field,
+ }
+ 
+ static void ApplyDisplayPendingChanges() {
+-    if (!sdl3_window && !InitPlatform()) {
++    if (!PSYZ_PLATFORM_UP && !InitPlatform()) {
+         return;
+     }
+     ApplyPendingInternalRes();
+@@ -4233,7 +4335,7 @@ void Draw_ClearImage(PS1_RECT* rect, u_char r, u_char g, u_char b) {
+     if (rect->w == 0 || rect->h == 0) {
+         return;
+     }
+-    if (!sdl3_window && !InitPlatform()) {
++    if (!PSYZ_PLATFORM_UP && !InitPlatform()) {
+         return;
+     }
+     SDL_GPUCommandBuffer* cmd = AcquireCmd();
+@@ -4305,7 +4407,7 @@ void Draw_LoadImage(PS1_RECT* rect, u_long* p) {
+               rect->x, rect->y, rect->w, rect->h, VRAM_W, VRAM_H);
+         return;
+     }
+-    if (!sdl3_window && !InitPlatform()) {
++    if (!PSYZ_PLATFORM_UP && !InitPlatform()) {
+         return;
+     }
+     SDL_GPUCommandBuffer* cmd = AcquireCmd();

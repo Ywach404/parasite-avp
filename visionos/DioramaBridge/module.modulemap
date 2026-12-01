@@ -1,0 +1,6 @@
+// The C side of the app (diorama_bridge.h) as a Swift module, so the Swift
+// host never sees the port's or PsyZ's include paths.
+module DioramaBridge {
+    header "../diorama_bridge.h"
+    export *
+}

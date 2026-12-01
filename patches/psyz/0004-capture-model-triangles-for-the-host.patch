@@ -1,0 +1,187 @@
+--- a/psyz/src/platform/sdl3_draw.h
++++ b/psyz/src/platform/sdl3_draw.h
+@@ -142,9 +142,120 @@
+         Draw_FlushBuffer();
+     }
+ }
++#ifdef PSYZ_EXTERNAL_TARGET
++/* Model triangles of the frame, kept for a host that rebuilds the scene in
++ * 3D. Per corner, PSYZ_CAPTURE_STRIDE floats: subpixel screen position and
++ * view depth as geometry correction recorded them (sx, sy, w), then the
++ * texel (u, v), the texture page word (with 0x10000 set for a
++ * semi-transparent primitive), the CLUT word, and the colour (r | g << 8 |
++ * b << 16), and the GTE screen offset (x, y) at capture. Primitives come
++ * from the game's model loop (Psyz_CaptureModelPrim), as each model is
++ * projected. Only primitives whose three corners all carry a depth are kept,
++ * so backgrounds, sprites and 2D overlays are left out. Two buffers: one
++ * fills while the finished one is read. */
++#define PSYZ_CAPTURE_STRIDE 10
++#define MODEL_CAPTURE_MAX 32768
++static float model_capture[2][MODEL_CAPTURE_MAX * 3 * PSYZ_CAPTURE_STRIDE];
++static unsigned model_capture_count[2];
++static int model_capture_fill;
++static void (*model_capture_hook)(void);
++static int model_capture_only; /* set while a culled face is captured */
++
++/* The host's callback, run as a frame's capture is sealed. The game's
++ * state then is the state that frame was projected with; by the time it
++ * is presented, at the next blank, the game has built the next frame. */
++void Psyz_SetModelCaptureHook(void (*hook)(void)) { model_capture_hook = hook; }
++
++unsigned int Psyz_GteCtrlRead(unsigned reg);
++
++static void CaptureModelTriangles(const unsigned short* idx, int indices) {
++    unsigned* count = &model_capture_count[model_capture_fill];
++    for (int i = 0; i + 2 < indices && *count < MODEL_CAPTURE_MAX; i += 3) {
++        const Vertex* a = &vertex_buf[idx[i]];
++        const Vertex* b = &vertex_buf[idx[i + 1]];
++        const Vertex* c = &vertex_buf[idx[i + 2]];
++        if (!(a->pgxp_pos[2] > 0 && b->pgxp_pos[2] > 0 && c->pgxp_pos[2] > 0))
++            continue;
++        float* out = &model_capture[model_capture_fill][*count * 3 * PSYZ_CAPTURE_STRIDE];
++        const Vertex* corners[3] = {a, b, c};
++        const float ofx = (float)((int)Psyz_GteCtrlRead(24) >> 16);
++        const float ofy = (float)((int)Psyz_GteCtrlRead(25) >> 16);
++        for (int k = 0; k < 3; k++) {
++            const Vertex* v = corners[k];
++            float* o = &out[k * PSYZ_CAPTURE_STRIDE];
++            o[0] = v->pgxp_pos[0];
++            o[1] = v->pgxp_pos[1];
++            o[2] = v->pgxp_pos[2];
++            o[3] = (float)v->u;
++            o[4] = (float)v->v;
++            o[5] = (float)((unsigned)v->t | (v->a == 0x80 ? 0x10000u : 0u));
++            o[6] = (float)v->c;
++            o[7] = (float)((unsigned)v->r | ((unsigned)v->g << 8) | ((unsigned)v->b << 16));
++            o[8] = ofx;
++            o[9] = ofy;
++        }
++        ++*count;
++    }
++}
++
++/* Where a screen point of the game lands in the target, as last drawn:
++ * target = (a_x + sx * b_x, a_y + sy * b_y), through the widescreen view
++ * when one is shown. Lets the host map captured points to pixels. */
++static float model_capture_map[4];
++
++void Psyz_GetPicturePlacement(float out[4]) {
++    for (int i = 0; i < 4; i++)
++        out[i] = model_capture_map[i];
++}
++
++/* A frame's triangles arrive in two parts: the faces the game culls, as
++ * it builds the frame, and the drawn ones, when its ordering table is
++ * drawn. A game builds frame N + 1 before frame N is presented, so a
++ * capture cut at the present mixes two frames. The game seals each frame
++ * as it starts building the next one; the host takes the sealed frame. */
++static int model_capture_sealed = -1;
++static unsigned model_capture_unsealed_takes;
++
++void Psyz_ModelCaptureSeal(void) {
++    if (model_capture_hook)
++        model_capture_hook();
++    model_capture_sealed = model_capture_fill;
++    model_capture_fill = !model_capture_fill;
++    model_capture_count[model_capture_fill] = 0;
++    model_capture_unsealed_takes = 0;
++}
++
++/* Once per present, from the host's frame callback: the last sealed frame,
++ * once; nothing on a present that brings no new frame. A game loop that
++ * never seals (a menu, a movie) falls back to cutting at the present. */
++const float* Psyz_TakeModelCapture(unsigned* triangles) {
++    if (model_capture_sealed < 0 && ++model_capture_unsealed_takes > 4) {
++        if (model_capture_hook)
++            model_capture_hook();
++        model_capture_sealed = model_capture_fill;
++        model_capture_fill = !model_capture_fill;
++        model_capture_count[model_capture_fill] = 0;
++    }
++    if (model_capture_sealed < 0) {
++        *triangles = 0;
++        return model_capture[0];
++    }
++    const int b = model_capture_sealed;
++    model_capture_sealed = -1;
++    *triangles = model_capture_count[b];
++    return model_capture[b];
++}
++#endif
++
+ static void Draw_EnqueueBuffer(int vertices, int indices) {
+     assert(n_vertices + vertices <= MAX_VERTEX_COUNT);
+     assert(n_indices + indices <= MAX_INDEX_COUNT);
++#ifdef PSYZ_EXTERNAL_TARGET
++    if (model_capture_only) {
++        CaptureModelTriangles(index_cur, indices);
++        return; /* captured for the host, not drawn */
++    }
++#endif
+ 
+ #ifdef PSYZ_CAPTURE_INTERPOLATION
+     PSYZ_CAPTURE_INTERPOLATION(vertex_cur,(unsigned)vertices);
+--- a/psyz/src/platform/sdl3_gpu.c
++++ b/psyz/src/platform/sdl3_gpu.c
+@@ -2763,6 +2763,14 @@
+ 
+                 WndSize win = {(int)sc_w, (int)sc_h};
+                 SDL_Rect dst = FitGameToWindow(game_aspect, win);
++#ifdef PSYZ_EXTERNAL_TARGET
++                if (!rgb24 && !debug_show_vram && display_size.x > 0 && display_size.y > 0) {
++                    model_capture_map[1] = (float)dst.w / (float)display_size.x;
++                    model_capture_map[0] = (float)dst.x;
++                    model_capture_map[3] = (float)dst.h / (float)display_size.y;
++                    model_capture_map[2] = (float)dst.y;
++                }
++#endif
+                 bool ws_view = false;
+                 float ws_clip_left=0.0f,ws_clip_right=1.0f;
+ #ifdef PE_PS5_GPU_NATIVE
+@@ -2854,6 +2862,19 @@
+                         sy = WidescreenRestOnOutput(
+                             sy, (float)dst.h / (float)(src.h - 2), ky);
+                     ws_view = true;
++#ifdef PSYZ_EXTERNAL_TARGET
++                    /* The view shows game x view_l - rest_x .. view_r -
++                     * rest_x (unsqueezed, as the GTE projects) across dst,
++                     * and buffer rows 1 - sy .. src.h - 1 - sy down it. */
++                    if (view_r > view_l && src.h > 2) {
++                        const float bx = (float)dst.w / (view_r - view_l);
++                        const float by = (float)dst.h * (float)n / (float)(src.h - 2);
++                        model_capture_map[0] = (float)dst.x - (view_l - rest_x) * bx;
++                        model_capture_map[1] = bx;
++                        model_capture_map[2] = (float)dst.y - (1.0f - sy) / (float)n * by;
++                        model_capture_map[3] = by;
++                    }
++#endif
+ #ifdef PE_PS5_GPU_NATIVE
+                     fsr_wide_crop=fsr1_requested;
+                     fsr_wide_source=src;fsr_sx0=sx0;fsr_sx1=sx1;
+@@ -4289,6 +4310,26 @@
+     return max_len - len;
+ }
+ 
++#ifdef PSYZ_EXTERNAL_TARGET
++void Psyz_GteCopyQueuedPgxpSxy(const void* src, const void* dst, unsigned int sxy);
++
++/* A model face from the game's model loop, drawn or culled, parsed like
++ * any primitive so its corners and depth reach the model capture, and then
++ * dropped: the game draws it (or not) through its ordering table. */
++void Psyz_CaptureModelPrim(const unsigned int* words, int count) {
++    static u_long buf[16];
++    if (UseSoftwareBackend() || count <= 0 || count > 16)
++        return;
++    for (int i = 0; i < count; i++) {
++        buf[i] = words[i];
++        Psyz_GteCopyQueuedPgxpSxy(&words[i], &buf[i], words[i]);
++    }
++    model_capture_only = 1;
++    Draw_PushPrim(buf, count);
++    model_capture_only = 0;
++}
++#endif
++
+ void Draw_SetAreaStart(int x, int y) {
+     if (UseSoftwareBackend()) {
+         software_rasterizer.area_start(x, y);

@@ -1,0 +1,55 @@
+--- a/src/main/draw/frame.c
++++ b/src/main/draw/frame.c
+@@ -42,6 +42,42 @@
+     return g_MenuWidgetCurrentNode != 0;
+ }
+ 
++#ifdef PSYZ_EXTERNAL_TARGET
++/* The screen layers (ordering-table entries 7 down to 0: text and menus at
++ * 1-2, the battle HUD at 4-7) for a host that shows them apart from the
++ * room. A custom GP0 command at the head of entry 7 tells PsyZ that what
++ * follows, to the end of the frame, is screen layer. */
++#define SCREEN_LAYER_OPCODE 0x1Cu
++#define SCREEN_LAYER_TOP 7
++extern void Psyz_SetScreenLayer(int on);
++static struct {
++    RenderNativeTag tag;
++    uintptr_t code;
++} s_ScreenLayer[2];
++
++static int Draw_ScreenLayerCommand(const u_long *words, int available, void *userdata) {
++    (void)available;
++    (void)userdata;
++    Psyz_SetScreenLayer((int)(words[0] & 1));
++    return 1;
++}
++
++static void Draw_MarkScreenLayers(int slot, RenderNativeTag *ordering) {
++    static int registered;
++    RenderNativeTag *entry = ordering + SCREEN_LAYER_TOP;
++
++    if ((unsigned)slot >= 2) return;
++    if (!registered) {
++        Psyz_GpuRegisterCommandHandler(SCREEN_LAYER_OPCODE, Draw_ScreenLayerCommand, NULL);
++        registered = 1;
++    }
++    s_ScreenLayer[slot].tag.length = 1;
++    s_ScreenLayer[slot].code = (SCREEN_LAYER_OPCODE << 24) | 1;
++    s_ScreenLayer[slot].tag.address = entry->address;
++    entry->address = (uintptr_t)&s_ScreenLayer[slot];
++}
++#endif
++
+ void Draw_RenderFrame(void) {
+     int displayFlags;
+     int idx;
+@@ -92,6 +128,9 @@
+         Render_LinkFieldSubpixel(drawSlot, orderingTable);
+         Render_CommitWidescreenPicture(drawSlot, g_RenderDrawEnvArray[drawSlot].clip.y);
+         Render_CentreWidescreenOverlay(drawSlot, orderingTable, Draw_WidescreenOverlayEntry());
++#ifdef PSYZ_EXTERNAL_TARGET
++        Draw_MarkScreenLayers(drawSlot, orderingTable);
++#endif
+         /* All original packet writers/hooks have completed. Admit optional
+          * debris only into the real remaining arena, immediately before DMA. */
+ #ifdef PE_PS5_GPU_NATIVE

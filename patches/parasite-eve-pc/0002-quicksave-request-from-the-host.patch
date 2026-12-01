@@ -1,0 +1,28 @@
+diff --git a/mods/pe_quicksave/pe_quicksave.c b/mods/pe_quicksave/pe_quicksave.c
+index d3c4a77c1..e825450ae 100644
+--- a/mods/pe_quicksave/pe_quicksave.c
++++ b/mods/pe_quicksave/pe_quicksave.c
+@@ -49,6 +49,11 @@
+ 
+ enum { PE_NONE, PE_SAVE, PE_LOAD };
+ static int s_slot, s_pending, s_hotkeys = 1;
++/* A request from a host with no keyboard (the headset's buttons), taken on
++ * the game thread at the next frame like a hotkey. 1 saves, 2 loads. */
++static SDL_AtomicInt s_host_request;
++
++void pe_quicksave_request(int what) { SDL_SetAtomicInt(&s_host_request, what); }
+ static bool s_keys_down[3];
+ 
+ static void pe_slot_path(char *out, size_t size, int slot) {
+@@ -184,6 +189,11 @@ static int pe_on_frame(void *ctx, void *user) {
+     int ready;
+     (void)ctx; (void)user;
+     pe_keys();
++    switch (SDL_SetAtomicInt(&s_host_request, 0)) {
++    case 1: s_pending = PE_SAVE; break;
++    case 2: s_pending = PE_LOAD; break;
++    default: break;
++    }
+     if (!s_pending) return 0;
+     ready = pe_ready(s_pending == PE_LOAD);
+     if (ready < 0) {

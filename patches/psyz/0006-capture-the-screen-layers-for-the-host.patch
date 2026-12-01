@@ -1,0 +1,93 @@
+--- a/psyz/src/platform/sdl3_draw.h
++++ b/psyz/src/platform/sdl3_draw.h
+@@ -173,13 +173,23 @@
+ 
+ unsigned int Psyz_GteCtrlRead(unsigned reg);
+ 
++/* Set by the game's marker (Psyz_SetScreenLayer) from where its screen
++ * layers start in the ordering table (text, menus, the battle HUD) to the
++ * end of the frame: every triangle drawn meanwhile is drawn as usual and
++ * also captured, flat, marked 0x40000 in its texture page word, with its
++ * screen pixels as its position and no depth. */
++static int screen_layer;
++
++void Psyz_SetScreenLayer(int on) { screen_layer = on != 0; }
++
+ static void CaptureModelTriangles(const unsigned short* idx, int indices) {
+     unsigned* count = &model_capture_count[model_capture_fill];
++    const int flat = screen_layer && !model_capture_only && !model_capture_effect;
+     for (int i = 0; i + 2 < indices && *count < MODEL_CAPTURE_MAX; i += 3) {
+         const Vertex* a = &vertex_buf[idx[i]];
+         const Vertex* b = &vertex_buf[idx[i + 1]];
+         const Vertex* c = &vertex_buf[idx[i + 2]];
+-        if (!(a->pgxp_pos[2] > 0 && b->pgxp_pos[2] > 0 && c->pgxp_pos[2] > 0))
++        if (!flat && !(a->pgxp_pos[2] > 0 && b->pgxp_pos[2] > 0 && c->pgxp_pos[2] > 0))
+             continue;
+         float* out = &model_capture[model_capture_fill][*count * 3 * PSYZ_CAPTURE_STRIDE];
+         const Vertex* corners[3] = {a, b, c};
+@@ -188,13 +198,13 @@
+         for (int k = 0; k < 3; k++) {
+             const Vertex* v = corners[k];
+             float* o = &out[k * PSYZ_CAPTURE_STRIDE];
+-            o[0] = v->pgxp_pos[0];
+-            o[1] = v->pgxp_pos[1];
+-            o[2] = v->pgxp_pos[2];
++            o[0] = flat ? (float)v->x : v->pgxp_pos[0];
++            o[1] = flat ? (float)v->y : v->pgxp_pos[1];
++            o[2] = flat ? -1.0f : v->pgxp_pos[2];
+             o[3] = (float)v->u;
+             o[4] = (float)v->v;
+             o[5] = (float)((unsigned)v->t | (v->a == 0x80 ? 0x10000u : 0u) |
+-                           (model_capture_effect ? 0x20000u : 0u));
++                           (model_capture_effect ? 0x20000u : 0u) | (flat ? 0x40000u : 0u));
+             o[6] = (float)v->c;
+             o[7] = (float)((unsigned)v->r | ((unsigned)v->g << 8) | ((unsigned)v->b << 16));
+             o[8] = ofx;
+@@ -250,6 +260,28 @@
+     model_capture_sealed = -1;
+     *triangles = model_capture_count[b];
+     return model_capture[b];
++}
++
++/* A note from the game to the host, carried in the capture as one record
++ * the size of a triangle: `kind` in the page word (0x80000 a point of the
++ * screen something is anchored to, 0x100000 a line between two points of
++ * the room), the two points in the first two corners, the colour in all. */
++void Psyz_CaptureHostRecord(unsigned kind, const float a[3], const float b[3], unsigned rgb) {
++    unsigned* count = &model_capture_count[model_capture_fill];
++    if (*count >= MODEL_CAPTURE_MAX)
++        return;
++    float* out = &model_capture[model_capture_fill][*count * 3 * PSYZ_CAPTURE_STRIDE];
++    for (int k = 0; k < 3; k++) {
++        float* o = &out[k * PSYZ_CAPTURE_STRIDE];
++        const float* p = k == 0 ? a : b;
++        o[0] = p[0];
++        o[1] = p[1];
++        o[2] = p[2];
++        o[3] = o[4] = o[6] = o[8] = o[9] = 0;
++        o[5] = (float)kind;
++        o[7] = (float)rgb;
++    }
++    ++*count;
+ }
+ #endif
+ 
+@@ -264,6 +296,8 @@
+     if (model_capture_effect) {
+         CaptureModelTriangles(index_cur, indices);
+         model_capture_effect = 0;
++    } else if (screen_layer) {
++        CaptureModelTriangles(index_cur, indices);
+     }
+ #endif
+ 
+--- a/psyz/src/platform/sdl3_gpu.c
++++ b/psyz/src/platform/sdl3_gpu.c
+@@ -2987,6 +2987,7 @@
+ #ifdef PSYZ_EXTERNAL_TARGET
+     /* Hand the finished frame over once the GPU is done with it; the host
+      * copies it before returning, so the next frame can reuse the target. */
++    screen_layer = 0; /* the game marks it again in the next frame */
+     if (external_drawn && external_frame_cb && !gpu_failed) {
+         SDL_GPUFence* done = frame_fences[
+             (frame_fence_idx + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT];

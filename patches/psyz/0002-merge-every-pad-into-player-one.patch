@@ -1,0 +1,134 @@
+diff --git a/psyz/src/platform/sdl3_common.h b/psyz/src/platform/sdl3_common.h
+index 05a9216..c6dca37 100644
+--- a/psyz/src/platform/sdl3_common.h
++++ b/psyz/src/platform/sdl3_common.h
+@@ -889,9 +889,82 @@ static unsigned int PadRead_Gamepad(struct Gamepad* g) {
+         if (pressed)
+             result |= 1u << i;
+     }
++#ifdef PSYZ_MERGE_PADS
++    /* A PS VR2 Sense half has no shoulder buttons and reports its grip as a
++     * paddle; there the grip is L1 or R1. Pads with shoulders keep the
++     * player's own bindings. */
++    if (!SDL_GamepadHasButton(g->dev, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) &&
++        SDL_GetGamepadButton(g->dev, SDL_GAMEPAD_BUTTON_LEFT_PADDLE2))
++        result |= 1u << 2;  /* L1 */
++    if (!SDL_GamepadHasButton(g->dev, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
++        SDL_GetGamepadButton(g->dev, SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1))
++        result |= 1u << 3;  /* R1 */
++    if (!SDL_GamepadHasButton(g->dev, SDL_GAMEPAD_BUTTON_DPAD_UP) &&
++        SDL_GamepadHasAxis(g->dev, SDL_GAMEPAD_AXIS_LEFTX)) {
++        const Sint16 x = SDL_GetGamepadAxis(g->dev, SDL_GAMEPAD_AXIS_LEFTX);
++        const Sint16 y = SDL_GetGamepadAxis(g->dev, SDL_GAMEPAD_AXIS_LEFTY);
++        if (y < -16384) result |= 1u << 12;  /* up */
++        if (x > 16384)  result |= 1u << 13;  /* right */
++        if (y > 16384)  result |= 1u << 14;  /* down */
++        if (x < -16384) result |= 1u << 15;  /* left */
++    }
++#endif
++    return result;
++}
++
++#ifdef PSYZ_MERGE_PADS
++/* A pad is opened when its SDL_EVENT_GAMEPAD_ADDED reaches PollEvents, but
++ * the host's overlays run their own event loops and can swallow it (Sense
++ * controllers sleep and reconnect often). Once a second, open whatever SDL
++ * lists and is not open yet. */
++static void OpenMissedGamepads(void) {
++    static Uint64 last;
++    const Uint64 now = SDL_GetTicks();
++    if (now - last < 1000)
++        return;
++    last = now;
++    int count = 0;
++    SDL_JoystickID* ids = SDL_GetGamepads(&count);
++    if (!ids)
++        return;
++    /* Drop any whose removal was swallowed the same way, then add. */
++    for (int slot = LEN(gamepads) - 1; slot >= 0; slot--) {
++        if (!gamepads[slot].id)
++            continue;
++        bool listed = false;
++        for (int i = 0; i < count; i++)
++            listed = listed || ids[i] == gamepads[slot].id;
++        if (!listed)
++            RemoveGamepad(gamepads[slot].id);
++    }
++    for (int i = 0; i < count; i++)
++        AddGamepad(ids[i]);  /* a no-op for a pad already open */
++    SDL_free(ids);
++}
++
++/* Player 1 is every connected pad at once: a PS VR2 Sense pair arrives as
++ * two devices, each half a pad, and a lone pad may not land in slot 0. */
++static unsigned int PadRead_AllGamepads(void) {
++    OpenMissedGamepads();
++    unsigned int result = 0;
++    for (int i = 0; i < LEN(gamepads); ++i)
++        result |= PadRead_Gamepad(&gamepads[i]);
+     return result;
+ }
+ 
++static Sint16 Axis_AllGamepads(SDL_GamepadAxis axis) {
++    Sint16 best = 0;
++    for (int i = 0; i < LEN(gamepads); ++i) {
++        if (!gamepads[i].dev)
++            continue;
++        const Sint16 v = SDL_GetGamepadAxis(gamepads[i].dev, axis);
++        if (abs(v) > abs(best))
++            best = v;
++    }
++    return best;
++}
++#endif
++
+ static unsigned int SinglePadRead(int id) {
+     if (!is_pads_init) {
+         WARNF("PadInit not called");
+@@ -911,7 +984,11 @@ static unsigned int SinglePadRead(int id) {
+         pressed |= Psyz_IosReadTouchControls();
+ #endif
+     }
++#ifdef PSYZ_MERGE_PADS
++    return id == 0 ? pressed | PadRead_AllGamepads() : 0;
++#else
+     return pressed | PadRead_Gamepad(&gamepads[id]);
++#endif
+ }
+ 
+ static unsigned char AxisToByte(short v) {
+@@ -929,6 +1006,19 @@ static bool PortHasHostInput(int port) {
+     if (port < 0 || port >= LEN(gamepads)) {
+         return false;
+     }
++#ifdef PSYZ_MERGE_PADS
++    if (port != 0) {
++        return false;
++    }
++    /* Port 0 is polled every frame, so this is where a pad whose added
++     * event was swallowed gets opened, even when none is open yet. */
++    OpenMissedGamepads();
++    for (int i = 0; i < LEN(gamepads); ++i) {
++        if (gamepads[i].dev) {
++            return true;
++        }
++    }
++#endif
+     if (gamepads[port].dev) {
+         return true;
+     }
+@@ -970,6 +1060,14 @@ static void BuildPadFrame(int port, PsyzControllerKind kind, char* buf) {
+             break;
+         }
+         unsigned char rx = 0x80, ry = 0x80, lx = 0x80, ly = 0x80;
++#ifdef PSYZ_MERGE_PADS
++        if (port == 0) {
++            rx = AxisToByte(Axis_AllGamepads(SDL_GAMEPAD_AXIS_RIGHTX));
++            ry = AxisToByte(Axis_AllGamepads(SDL_GAMEPAD_AXIS_RIGHTY));
++            lx = AxisToByte(Axis_AllGamepads(SDL_GAMEPAD_AXIS_LEFTX));
++            ly = AxisToByte(Axis_AllGamepads(SDL_GAMEPAD_AXIS_LEFTY));
++        } else
++#endif
+         if (gamepads[port].dev) {
+             SDL_Gamepad* d = gamepads[port].dev;
+ #ifdef PE_PS5_PLUGINS

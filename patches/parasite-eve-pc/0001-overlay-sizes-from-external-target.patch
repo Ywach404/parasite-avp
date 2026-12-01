@@ -1,0 +1,74 @@
+diff --git a/src/main/boot/main.c b/src/main/boot/main.c
+index 90ce3ab38..6b3aff396 100644
+--- a/src/main/boot/main.c
++++ b/src/main/boot/main.c
+@@ -3003,7 +3003,7 @@ static void Host_Settings(SDL_Window *game) {
+     }
+ #endif
+ 
+-    int useGpuOverlay = (game != NULL && s_overlayGpuDevice != NULL);
++    int useGpuOverlay = (HOST_HAS_GAME_SURFACE(game) && s_overlayGpuDevice != NULL);
+     SDL_Window *fallbackWindow = NULL;
+     SDL_Renderer *fallbackRenderer = NULL;
+     SDL_Texture *fallbackTexture = NULL;
+@@ -3187,7 +3187,7 @@ static int Host_ConfirmMovieSkip(void) {
+     Psyz_PauseHostClock_SDL3(true);
+     Psyz_AudioPause();
+     Host_ResetSpeedHold();
+-    if (game != NULL && s_overlayGpuDevice != NULL) {
++    if (HOST_HAS_GAME_SURFACE(game) && s_overlayGpuDevice != NULL) {
+         s_overlayState = (HostOverlayState){
+             .open = 1,
+             .row = 1,
+@@ -3669,7 +3669,7 @@ static void Host_TakeScreenshot(SDL_Window *game) {
+         return;
+     }
+ 
+-    int useGpuOverlay = (game != NULL && s_overlayGpuDevice != NULL);
++    int useGpuOverlay = (HOST_HAS_GAME_SURFACE(game) && s_overlayGpuDevice != NULL);
+     SDL_Window *fallbackWindow = NULL;
+     SDL_Renderer *fallbackRenderer = NULL;
+     SDL_Texture *fallbackTexture = NULL;
+diff --git a/src/main/boot/settings_overlay.h b/src/main/boot/settings_overlay.h
+index bab00adf6..d5bd12171 100644
+--- a/src/main/boot/settings_overlay.h
++++ b/src/main/boot/settings_overlay.h
+@@ -2157,6 +2157,15 @@ static int Host_UploadOverlaySurfaceAndVertices(SDL_GPUDevice *device) {
+ #ifdef PE_PS5_GPU_NATIVE
+ #include "installer/pe_install_paint.h"
+ #endif
++#ifdef PSYZ_EXTERNAL_TARGET
++/* PsyZ renders into a host-owned texture with no window (visionOS): the
++ * overlay sizes itself and its pipeline from that target instead. */
++extern bool Psyz_GetExternalTarget(int *width, int *height, SDL_GPUTextureFormat *format);
++#define HOST_HAS_GAME_SURFACE(game) ((game) != NULL || Psyz_GetExternalTarget(NULL, NULL, NULL))
++#else
++#define HOST_HAS_GAME_SURFACE(game) ((game) != NULL)
++#endif
++
+ static void Host_OverlayRefreshGPU(
+     SDL_GPUDevice *device,
+     SDL_Window *window,
+@@ -2166,6 +2175,13 @@ static void Host_OverlayRefreshGPU(
+     int w = 0, h = 0;
+     OverlayLayout layout;
+     SDL_GetWindowSizeInPixels(window, &w, &h);
++    SDL_GPUTextureFormat target_format = SDL_GPU_TEXTUREFORMAT_INVALID;
++#ifdef PSYZ_EXTERNAL_TARGET
++    Psyz_GetExternalTarget(&w, &h, &target_format);
++#endif
++    if (target_format == SDL_GPU_TEXTUREFORMAT_INVALID) {
++        target_format = SDL_GetGPUSwapchainTextureFormat(device, window);
++    }
+     if (w <= 0 || h <= 0 || !OverlayFontReady()) {
+         return;
+     }
+@@ -2211,7 +2227,7 @@ static void Host_OverlayRefreshGPU(
+     } else {
+         OverlayPaint(&s_overlaySurface, state, &raster);
+     }
+-    if (Host_EnsureOverlayPipeline(device, SDL_GetGPUSwapchainTextureFormat(device, window)) &&
++    if (Host_EnsureOverlayPipeline(device, target_format) &&
+         Host_UploadOverlaySurfaceAndVertices(device)) {
+         state->dirty = 0;
+     }

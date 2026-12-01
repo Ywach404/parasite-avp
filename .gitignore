@@ -1,0 +1,57 @@
+# Bases, cloned by Scripts/fetch-bases.sh at pinned commits and patched in
+# place; third_party/README.md is tracked.
+third_party/*
+!third_party/README.md
+
+# Game data and anything derived from it: never committed.
+*.bin
+*.BIN
+*.cue
+*.CUE
+*.chd
+*.CHD
+*.iso
+*.ISO
+*.img
+*.IMG
+*.pbp
+*.PBP
+*.sbi
+*.SBI
+*.ccd
+*.sub
+*.ecm
+*.m3u
+*.toc
+# raw read state
+*.scram
+*.subcode
+*.state
+# frame and VRAM dumps from --dump-frame / --dump-vram
+*.ppm
+*.mcd
+*.srm
+# raw pictures a diagnostic build wrote beside the discs
+*.rgba
+*.bgra
+diorama-views/
+discs/
+dumps/
+hd-backgrounds/
+
+# Build output
+build/
+DerivedData/
+.hostbuild/
+*.xcodeproj/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# Memory cards: headless runs create these in the working directory
+bu00/
+bu10/
+memory-cards/
