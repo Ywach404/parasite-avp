@@ -8,8 +8,6 @@
 
 <img src="media/soho-street.gif" alt="A Soho street on the table, a police car and the painted shop fronts in 3D, under the game's own screen" width="236"> <img src="media/corridor-sewers.gif" alt="A long blue corridor as a model on the table, the gauge over it and the screen above" width="236">
 
-<img src="media/placing-the-room.gif" alt="Placing the diorama: the room appears on the table and is turned into place" width="236">
-
 Parasite AVP is a native visionOS port of Parasite Eve (PlayStation, 1998)
 by A. Cervantez. The game runs on the headset itself, with no emulator in
 the path, and each room it shows is stood up in front of you as a small
