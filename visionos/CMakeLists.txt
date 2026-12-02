@@ -90,8 +90,8 @@ list(REMOVE_ITEM original_sources src/main/render/frame_update.c)
 list(APPEND original_sources ${CMAKE_CURRENT_LIST_DIR}/shims/render_frame_update.c)
 set_property(TARGET parasite-eve-original PROPERTY SOURCES ${original_sources})
 
-# Neutral identity (A.'s call, 2026-11-27). The signing team comes from the
-# environment at configure time and is never written into the repository.
+# The signing team comes from the environment at configure time and is
+# never written into the repository.
 # Bundle identifiers are unique across Apple developer teams, so a device
 # build names its own (Scripts/build-visionos.sh requires DIORAMA_BUNDLE_ID).
 set(DIORAMA_BUNDLE_IDENTIFIER "com.example.parasite-avp" CACHE STRING "The app's bundle identifier")
@@ -103,7 +103,22 @@ set_target_properties(parasite-eve-pc PROPERTIES
     MACOSX_BUNDLE TRUE
     MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_BINARY_DIR}/Info.plist
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${DIORAMA_BUNDLE_IDENTIFIER}
-    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "7")
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "7"
+    # The app icon: a three layer solid image stack (tools/icon), compiled
+    # by actool into Assets.car, which also names it in the Info.plist.
+    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
+    # No generated asset symbols: their Swift file imports Foundation with
+    # the port's header paths in effect, where PsyZ's own setjmp.h shadows
+    # the system's and the Swift compile fails.
+    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS "NO"
+    XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS "NO")
+# The catalog is compiled, not copied: a source placed in Resources. The
+# property is set in the target's own directory (the port's), or the
+# generator leaves the catalog out of every build phase.
+set(DIORAMA_ASSETS ${CMAKE_CURRENT_LIST_DIR}/Assets.xcassets)
+target_sources(parasite-eve-pc PRIVATE ${DIORAMA_ASSETS})
+set_source_files_properties(${DIORAMA_ASSETS} TARGET_DIRECTORY parasite-eve-pc
+    PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 
 if(DEFINED ENV{DIORAMA_TEAM})
     set_target_properties(parasite-eve-pc PROPERTIES

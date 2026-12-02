@@ -27,11 +27,12 @@ cmake -S $root/visionos -B $out -G Xcode -DCMAKE_SYSTEM_NAME=visionOS \
 cmake --build $out --config RelWithDebInfo --target parasite-eve-pc -- -quiet -allowProvisioningUpdates
 
 app=$out/pe1/RelWithDebInfo-$sysroot/parasite-eve-pc.app
-# Fail closed: the app may hold only code and metadata. Anything else
+# Fail closed: the app may hold only code, metadata and the compiled icon
+# (Assets.car, made from visionos/Assets.xcassets). Anything else
 # (disc images, saves, extracted or upscaled art, a stray file) refuses the
 # build and deletes the app, so no older copy can be handed out instead.
 stray=$(cd $app && find . ! -type d ! -path './_CodeSignature/*' \
-  ! -name parasite-eve-pc ! -name Info.plist ! -name PkgInfo \
+  ! -name parasite-eve-pc ! -name Info.plist ! -name PkgInfo ! -name Assets.car \
   ! -name embedded.mobileprovision)
 if [[ -n $stray ]]; then
   print -u2 "unexpected files inside the app, refusing:"; print -u2 $stray

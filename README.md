@@ -1,3 +1,5 @@
+<img src="media/icon.png" alt="Parasite AVP app icon: a white apple with the PE mark, opalescent, glowing teal" width="200">
+
 # Parasite AVP
 
 **A PlayStation classic as a model on your table, on Apple Vision Pro.**
