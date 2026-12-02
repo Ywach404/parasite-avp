@@ -2,6 +2,8 @@
 
 # Parasite AVP
 
+[![Listed in the AVP Ports Index](https://img.shields.io/badge/AVP_Ports_Index-listed-0A84FF)](https://github.com/edgytoast/avp-ports-index/blob/main/ports/parasite-avp.md)
+
 **A PlayStation classic as a model on your table, on Apple Vision Pro.**
 
 <img src="media/museum.gif" alt="A long blue museum hall as a model on the table, the gauge over it and the game's screen above" width="480">
